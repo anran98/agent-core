@@ -1,6 +1,6 @@
 """Tests for agent loop engine."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -47,7 +47,7 @@ class TestAgentLoop:
 
         with patch("agent_core.loop.engine.get_langfuse", return_value=mock_langfuse):
             loop = AgentLoop(tool_registry)
-            loop.client = MagicMock()
+            loop.client = AsyncMock()
             loop.client.messages.create.return_value = response
 
             context = AgentContext(
@@ -77,7 +77,7 @@ class TestAgentLoop:
 
         with patch("agent_core.loop.engine.get_langfuse", return_value=mock_langfuse):
             loop = AgentLoop(tool_registry)
-            loop.client = MagicMock()
+            loop.client = AsyncMock()
             loop.client.messages.create.side_effect = [tool_response, text_response]
 
             context = AgentContext(
@@ -108,7 +108,7 @@ class TestAgentLoop:
 
         with patch("agent_core.loop.engine.get_langfuse", return_value=mock_langfuse):
             loop = AgentLoop(tool_registry)
-            loop.client = MagicMock()
+            loop.client = AsyncMock()
             loop.client.messages.create.side_effect = [tool_response, text_response]
 
             context = AgentContext(
@@ -134,7 +134,7 @@ class TestAgentLoop:
 
         with patch("agent_core.loop.engine.get_langfuse", return_value=mock_langfuse):
             loop = AgentLoop(empty_registry)
-            loop.client = MagicMock()
+            loop.client = AsyncMock()
             loop.client.messages.create.side_effect = [tool_response, text_response]
 
             context = AgentContext(
@@ -165,7 +165,7 @@ class TestAgentLoop:
                 mock_settings.anthropic_api_key = "test"
 
                 loop = AgentLoop(tool_registry)
-                loop.client = MagicMock()
+                loop.client = AsyncMock()
                 loop.client.messages.create.return_value = infinite_tool
 
                 context = AgentContext(
@@ -186,7 +186,7 @@ class TestAgentLoop:
 
         with patch("agent_core.loop.engine.get_langfuse", return_value=mock_langfuse):
             loop = AgentLoop(tool_registry)
-            loop.client = MagicMock()
+            loop.client = AsyncMock()
             loop.client.messages.create.return_value = response
 
             context = AgentContext(

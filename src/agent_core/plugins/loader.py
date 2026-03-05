@@ -1,5 +1,6 @@
 """Plugin loader - load business modules from plugin directories."""
 
+import importlib.util
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 import yaml
 
 from agent_core.skills.registry import Skill, SkillRegistry
+from agent_core.tools.registry import ToolRegistry
 
 
 @dataclass
@@ -21,8 +23,9 @@ class PluginManifest:
 class PluginLoader:
     """Load plugins from directories into core registries."""
 
-    def __init__(self, skill_registry: SkillRegistry):
+    def __init__(self, skill_registry: SkillRegistry, tool_registry: ToolRegistry | None = None):
         self.skill_registry = skill_registry
+        self.tool_registry = tool_registry
         self._loaded: dict[str, PluginManifest] = {}
 
     def load_plugin(self, plugin_dir: str | Path) -> PluginManifest | None:
@@ -47,7 +50,6 @@ class PluginLoader:
         if skills_dir.exists():
             for skill_file in sorted(skills_dir.glob("*.md")):
                 content = skill_file.read_text(encoding="utf-8")
-                # Extract triggers from frontmatter-style comments
                 triggers = self._extract_triggers(content)
                 skill = Skill(
                     name=f"{manifest.name}:{skill_file.stem}",
@@ -56,6 +58,16 @@ class PluginLoader:
                 )
                 self.skill_registry.register(skill)
                 manifest.skills.append(skill.name)
+
+        # Load tools
+        if self.tool_registry:
+            tools_dir = plugin_dir / "tools"
+            if tools_dir.exists():
+                for tool_file in sorted(tools_dir.glob("*.py")):
+                    if tool_file.name.startswith("_"):
+                        continue
+                    loaded = self._load_tool_module(tool_file, manifest.name)
+                    manifest.tools.extend(loaded)
 
         self._loaded[manifest.name] = manifest
         return manifest
@@ -74,13 +86,39 @@ class PluginLoader:
                     manifests.append(manifest)
         return manifests
 
+    def _load_tool_module(self, tool_file: Path, plugin_name: str) -> list[str]:
+        """Load a Python tool module and call its register function."""
+        loaded_names: list[str] = []
+        try:
+            module_name = f"plugin_{plugin_name}_{tool_file.stem}"
+            spec = importlib.util.spec_from_file_location(module_name, tool_file)
+            if not spec or not spec.loader:
+                return loaded_names
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+
+            # Convention: module has register_tools(registry) function
+            register_fn = getattr(module, "register_tools", None)
+            if register_fn and self.tool_registry:
+                before = set(self.tool_registry.tool_names)
+                register_fn(self.tool_registry)
+                after = set(self.tool_registry.tool_names)
+                loaded_names = list(after - before)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Failed to load plugin tool {tool_file}: {e}")
+        return loaded_names
+
     def unload_plugin(self, name: str):
-        """Unload a plugin's skills from registries."""
+        """Unload a plugin's skills and tools from registries."""
         manifest = self._loaded.get(name)
         if not manifest:
             return
         for skill_name in manifest.skills:
             self.skill_registry.unregister(skill_name)
+        if self.tool_registry:
+            for tool_name in manifest.tools:
+                self.tool_registry.unregister(tool_name)
         del self._loaded[name]
 
     @property

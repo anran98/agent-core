@@ -4,7 +4,12 @@ from agent_core.tasks.models import Task
 from agent_core.tasks.repository import TaskRepository
 from agent_core.tools.registry import ToolDefinition, ToolRegistry
 
-_task_repo = TaskRepository()
+_task_repo: TaskRepository | None = None
+
+
+def set_task_repo(repo: TaskRepository):
+    global _task_repo
+    _task_repo = repo
 
 
 async def create_task_handler(
@@ -14,6 +19,8 @@ async def create_task_handler(
     status: str = "todo",
     description: str | None = None,
 ) -> dict:
+    if not _task_repo:
+        return {"error": "Task repository not initialized", "is_error": True}
     task = Task(
         process_id=process_id,
         parent_id=parent_id,
@@ -30,6 +37,8 @@ async def update_task_handler(
     status: str | None = None,
     note: str | None = None,
 ) -> dict:
+    if not _task_repo:
+        return {"error": "Task repository not initialized", "is_error": True}
     updated = await _task_repo.update(task_id, status=status, note=note)
     if not updated:
         return {"error": f"Task {task_id} not found", "is_error": True}
@@ -37,6 +46,8 @@ async def update_task_handler(
 
 
 async def list_tasks_handler(process_id: str) -> dict:
+    if not _task_repo:
+        return {"error": "Task repository not initialized", "is_error": True}
     tasks = await _task_repo.list_by_process(process_id)
     return {
         "tasks": [

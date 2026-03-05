@@ -1,6 +1,7 @@
 """Multi-channel notification service."""
 
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,8 +25,8 @@ class NotificationChannel(ABC):
 class LogChannel(NotificationChannel):
     """Default channel that logs notifications (for dev/testing)."""
 
-    def __init__(self):
-        self.sent: list[Notification] = []
+    def __init__(self, max_history: int = 1000):
+        self.sent: deque[Notification] = deque(maxlen=max_history)
 
     async def send(self, notification: Notification) -> dict[str, Any]:
         self.sent.append(notification)

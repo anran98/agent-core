@@ -19,6 +19,11 @@ async def stream_agent_run(
     tools: list[dict[str, Any]],
     tool_registry: ToolRegistry,
     model: str | None = None,
+    guardrail_engine=None,
+    permission_manager=None,
+    audit_logger=None,
+    user_role: str = "",
+    client: anthropic.AsyncAnthropic | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream agent execution as SSE events.
 
@@ -29,8 +34,19 @@ async def stream_agent_run(
       {"type": "done", "stop_reason": "..."}
       {"type": "error", "message": "..."}
     """
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-    executor = ToolExecutor(tool_registry)
+    if client is None:
+        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+
+    # Reset stateful guardrails for this run
+    if guardrail_engine and hasattr(guardrail_engine, "reset"):
+        guardrail_engine.reset()
+
+    executor = ToolExecutor(
+        tool_registry,
+        guardrail_engine=guardrail_engine,
+        permission_manager=permission_manager,
+        audit_logger=audit_logger,
+    )
     langfuse = get_langfuse()
     model = model or settings.default_model
 
@@ -59,14 +75,14 @@ async def stream_agent_run(
         input_tokens = 0
         output_tokens = 0
 
-        with client.messages.stream(
+        async with client.messages.stream(
             model=model,
             max_tokens=settings.max_tokens,
             system=system_prompt,
             tools=tools,
             messages=working_messages,
         ) as stream:
-            for event in stream:
+            async for event in stream:
                 if event.type == "content_block_start":
                     if hasattr(event.content_block, "type"):
                         if event.content_block.type == "tool_use":
@@ -130,7 +146,7 @@ async def stream_agent_run(
             yield {"type": "tool_call", "name": tu["name"], "input": tu["input"]}
 
             exec_result = await executor.execute(
-                tu["name"], tu["input"], trace_id=trace.id
+                tu["name"], tu["input"], trace_id=trace.id, user_role=user_role,
             )
 
             yield {"type": "tool_result", "name": tu["name"], "output": exec_result}

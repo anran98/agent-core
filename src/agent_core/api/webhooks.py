@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from typing import Any
 
@@ -11,12 +11,18 @@ class WebhookRequest(BaseModel):
     payload: dict[str, Any] = {}
 
 
-@router.post("/{process_id}")
-async def receive_webhook(process_id: str, req: WebhookRequest):
-    # In v0.4+, this would emit to EventBus and wake the agent.
-    # For now, return acknowledgement.
-    return {
-        "status": "received",
-        "process_id": process_id,
-        "event_type": req.type,
-    }
+@router.post("/{process_id}", status_code=202)
+async def receive_webhook(process_id: str, req: WebhookRequest, request: Request):
+    event_bus = getattr(request.app.state, "event_bus", None)
+    if not event_bus:
+        return {
+            "status": "received",
+            "process_id": process_id,
+            "event_type": req.type,
+        }
+
+    from agent_core.events.bus import Event
+
+    event = Event(process_id=process_id, type=req.type, source=req.source, payload=req.payload)
+    event_id = await event_bus.emit(event)
+    return {"status": "accepted", "event_id": event_id}

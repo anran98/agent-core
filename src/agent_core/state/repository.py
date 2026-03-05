@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from agent_core.db import get_conn
 from agent_core.state.models import Message, Process
@@ -57,6 +58,32 @@ class ProcessRepository:
                 process_id,
             )
 
+    async def update_waiting_for(self, process_id: str, waiting_for: dict | None) -> None:
+        async with get_conn() as conn:
+            if waiting_for is not None:
+                await conn.execute(
+                    "UPDATE processes SET waiting_for = $1, status = 'waiting', updated_at = $2 WHERE id = $3",
+                    json.dumps(waiting_for),
+                    datetime.now(timezone.utc),
+                    process_id,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE processes SET waiting_for = NULL, updated_at = $1 WHERE id = $2",
+                    datetime.now(timezone.utc),
+                    process_id,
+                )
+
+    async def update_data(self, process_id: str, key: str, value: Any) -> None:
+        async with get_conn() as conn:
+            patch = json.dumps({key: value})
+            await conn.execute(
+                "UPDATE processes SET data = data || $1::jsonb, updated_at = $2 WHERE id = $3",
+                patch,
+                datetime.now(timezone.utc),
+                process_id,
+            )
+
     async def update_summary(self, process_id: str, summary: str):
         async with get_conn() as conn:
             await conn.execute(
@@ -71,11 +98,7 @@ class MessageRepository:
 
     async def append(self, message: Message) -> Message:
         async with get_conn() as conn:
-            content_json = (
-                json.dumps(message.content)
-                if not isinstance(message.content, str)
-                else json.dumps(message.content)
-            )
+            content_json = json.dumps(message.content)
             row = await conn.fetchrow(
                 """
                 INSERT INTO messages (process_id, role, content, actor, tool_name, trace_id, created_at)
@@ -109,9 +132,6 @@ class MessageRepository:
             messages = []
             for row in reversed(rows):  # chronological order
                 content = json.loads(row["content"]) if isinstance(row["content"], str) else row["content"]
-                # If content is a plain string (double-encoded), use as-is
-                if isinstance(content, str):
-                    pass  # keep as string
                 messages.append(
                     Message(
                         id=row["id"],

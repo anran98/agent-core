@@ -1,12 +1,15 @@
 """Event bus using Redis pub/sub."""
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable
 
 import redis.asyncio as aioredis
 
 from agent_core.db import get_conn
+
+logger = logging.getLogger(__name__)
 
 
 class Event:
@@ -108,4 +111,7 @@ class EventBus:
                     source="redis",
                 )
                 for handler in self._handlers:
-                    await handler(event)
+                    try:
+                        await handler(event)
+                    except Exception as e:
+                        logger.error(f"Event handler failed: {e}")

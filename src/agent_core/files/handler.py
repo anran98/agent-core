@@ -1,5 +1,6 @@
 """File handling - document parsing and storage."""
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,15 +25,20 @@ class FileHandler:
 
     async def parse(self, file_path: str | Path) -> ParsedDocument:
         """Parse a document and extract structured data."""
-        path = Path(file_path)
+        path = Path(file_path).resolve()
+
+        # Path traversal guard: ensure file is under storage_dir
+        if not path.is_relative_to(self.storage_dir.resolve()):
+            raise ValueError(f"Access denied: {path} is outside storage directory")
+
         mime = self._detect_mime(path)
 
         if mime == "text/plain" or mime == "text/markdown":
-            text = path.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
             return ParsedDocument(filename=path.name, mime_type=mime, extracted={"text": text}, raw_text=text)
 
         if mime == "text/csv":
-            text = path.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
             lines = text.strip().split("\n")
             return ParsedDocument(
                 filename=path.name,
@@ -42,10 +48,11 @@ class FileHandler:
             )
 
         # For other types, return basic info (PDF parsing would need external lib)
+        stat = await asyncio.to_thread(path.stat)
         return ParsedDocument(
             filename=path.name,
             mime_type=mime,
-            extracted={"size_bytes": path.stat().st_size},
+            extracted={"size_bytes": stat.st_size},
         )
 
     def _detect_mime(self, path: Path) -> str:

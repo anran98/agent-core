@@ -87,6 +87,38 @@ class ContextBuilder:
             messages.append({"role": msg["role"], "content": msg["content"]})
         return messages
 
-    def build_tools(self) -> list[dict[str, Any]]:
-        """Get all available tools in Claude API format."""
-        return self.tool_registry.resolve()
+    def build_tools(
+        self,
+        user_input: str = "",
+        permission_manager=None,
+        user_role: str = "",
+    ) -> list[dict[str, Any]]:
+        """Get available tools, scoped by active skills' required_tools and permissions."""
+        all_tools = self.tool_registry.resolve()
+
+        # Collect required_tools from active skills
+        required: set[str] = set()
+        has_scoping = False
+
+        for skill in self.skill_registry.resolve_all_base():
+            if skill.required_tools:
+                has_scoping = True
+                required.update(skill.required_tools)
+
+        if user_input:
+            for skill in self.skill_registry.resolve(user_input):
+                if skill.required_tools:
+                    has_scoping = True
+                    required.update(skill.required_tools)
+
+        # If no skill specifies required_tools, return all tools
+        if has_scoping:
+            tools = [t for t in all_tools if t["name"] in required]
+        else:
+            tools = all_tools
+
+        # Filter by role permissions
+        if permission_manager and user_role:
+            tools = permission_manager.filter_tools(user_role, tools)
+
+        return tools

@@ -1,10 +1,15 @@
 """Sub-agent spawning: focused, scoped agent loops for subtask delegation."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from agent_core.loop.engine import AgentContext, AgentResult
 from agent_core.tools.registry import ToolDefinition, ToolRegistry
+
+if TYPE_CHECKING:
+    from agent_core.context.builder import ContextBuilder
 
 
 @dataclass
@@ -22,11 +27,14 @@ class SubAgentConfig:
 class SubAgentSpawner:
     """Builds and runs scoped sub-agent loops."""
 
-    def __init__(self, tool_registry: ToolRegistry, agent_loop: Any = None):
+    def __init__(self, tool_registry: ToolRegistry, agent_loop: Any = None, context_builder: ContextBuilder | None = None):
         self.tool_registry = tool_registry
         self.agent_loop = agent_loop
+        self.context_builder = context_builder
 
     def build_system_prompt(self, config: SubAgentConfig) -> str:
+        if self.context_builder:
+            return self.context_builder.build_system_prompt(user_input=config.task)
         prompt = (
             f"You are a focused sub-agent with the role: {config.role}.\n"
             f"Your task: {config.task}\n"
@@ -53,10 +61,6 @@ class SubAgentSpawner:
             tools=tools,
             model=config.model,
         )
-        # Preserve the caller's model choice — empty string means
-        # the parent's run() or caller decides the model, not __post_init__.
-        if not config.model:
-            ctx.model = ""
         return ctx
 
     async def spawn(self, config: SubAgentConfig, process_id: str) -> dict[str, Any]:

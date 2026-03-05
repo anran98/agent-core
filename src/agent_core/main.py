@@ -1,28 +1,41 @@
 """FastAPI application entry point - full v1.0 wiring."""
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 
-from agent_core.api.chat import router as chat_router, set_tool_registry
+from agent_core.api.chat import router as chat_router
+from agent_core.audit.logger import AuditLogger
+from agent_core.context.builder import ContextBuilder
+from agent_core.events.bus import EventBus
+from agent_core.events.handlers import AgentWakeHandler
 from agent_core.api.processes import router as processes_router
 from agent_core.api.tasks import router as tasks_router
 from agent_core.api.webhooks import router as webhooks_router
 from agent_core.config import settings
 from agent_core.db import close_pool, get_pool
 from agent_core.files.handler import FileHandler, register_file_tools, set_file_handler
+from agent_core.memory.cache import MemoryCache
+from agent_core.memory.embeddings import EmbeddingService
 from agent_core.memory.store import MemoryStore
 from agent_core.memory.tools import register_memory_tools, set_memory_store
 from agent_core.notifications.service import LogChannel, NotificationService, register_notification_tools, set_notification_service
+from agent_core.guardrails.engine import GuardrailEngine
 from agent_core.permissions.manager import PermissionManager
 from agent_core.plugins.loader import PluginLoader
+from agent_core.routing.model_router import ModelRouter
 from agent_core.redis import close_redis, get_redis
 from agent_core.skills.loader import SkillLoader
+from agent_core.state.repository import MessageRepository, ProcessRepository
 from agent_core.skills.registry import Skill, SkillRegistry
 from agent_core.subagent.spawner import SubAgentSpawner, register_subagent_tools
 from agent_core.tools.builtin.demo_tools import register_demo_tools
-from agent_core.tools.builtin.task_tools import register_task_tools
+from agent_core.tools.builtin.process_tools import register_process_tools, set_process_repo
+from agent_core.tools.builtin.task_tools import register_task_tools, set_task_repo
+from agent_core.tasks.repository import TaskRepository
 from agent_core.tools.registry import ToolRegistry
 from agent_core.health import check_health
 from agent_core.resilience.fallback import RedisFallback
@@ -152,9 +165,9 @@ async def lifespan(app: FastAPI):
     register_memory_tools(tool_registry)
     register_notification_tools(tool_registry)
     register_file_tools(tool_registry)
-    subagent_spawner = SubAgentSpawner(tool_registry=tool_registry)
-    register_subagent_tools(tool_registry, subagent_spawner)
-    set_tool_registry(tool_registry)
+    register_process_tools(tool_registry)
+    # SubAgentSpawner registered after safety objects are available (below)
+    app.state.tool_registry = tool_registry
 
     # Skill registry
     skill_registry = SkillRegistry()
@@ -166,12 +179,32 @@ async def lifespan(app: FastAPI):
 
     # Plugin loader
     plugins_dir = PROJECT_ROOT / "plugins"
-    plugin_loader = PluginLoader(skill_registry)
+    plugin_loader = PluginLoader(skill_registry, tool_registry)
     loaded_plugins = plugin_loader.load_all(plugins_dir)
 
-    # Memory store
-    memory_store = MemoryStore()
+    # Context builder
+    context_builder = ContextBuilder(tool_registry=tool_registry, skill_registry=skill_registry)
+    app.state.context_builder = context_builder
+
+    # Model router
+    model_router = ModelRouter()
+    app.state.model_router = model_router
+
+    # Embedding service
+    embed_fn = None
+    if settings.embedding_api_key:
+        embedding_service = EmbeddingService(
+            provider=settings.embedding_provider,
+            api_key=settings.embedding_api_key,
+            model=settings.embedding_model,
+        )
+        embed_fn = embedding_service.embed
+
+    # Memory cache + store
+    memory_cache = MemoryCache(redis)
+    memory_store = MemoryStore(embed_fn=embed_fn, cache=memory_cache)
     set_memory_store(memory_store)
+    app.state.memory_store = memory_store
 
     # Notification service
     notif_svc = NotificationService()
@@ -184,7 +217,53 @@ async def lifespan(app: FastAPI):
 
     # Permission manager
     perms_path = PROJECT_ROOT / "permissions" / "roles.yaml"
-    _perm_mgr = PermissionManager(config_path=perms_path)
+    perm_mgr = PermissionManager(config_path=perms_path)
+    app.state.permission_manager = perm_mgr
+
+    # Guardrail engine
+    guardrail_engine = GuardrailEngine()
+    app.state.guardrail_engine = guardrail_engine
+
+    # Audit logger
+    audit_logger = AuditLogger()
+    app.state.audit_logger = audit_logger
+
+    # Repositories
+    process_repo = ProcessRepository()
+    message_repo = MessageRepository()
+    task_repo = TaskRepository()
+    set_process_repo(process_repo)
+    set_task_repo(task_repo)
+    app.state.process_repo = process_repo
+    app.state.message_repo = message_repo
+    app.state.task_repo = task_repo
+
+    # SubAgentSpawner (needs safety objects)
+    from agent_core.loop.engine import AgentLoop
+    spawner_loop = AgentLoop(
+        tool_registry,
+        guardrail_engine=guardrail_engine,
+        permission_manager=perm_mgr,
+        audit_logger=audit_logger,
+    )
+    subagent_spawner = SubAgentSpawner(tool_registry=tool_registry, agent_loop=spawner_loop, context_builder=context_builder)
+    register_subagent_tools(tool_registry, subagent_spawner)
+
+    # Event bus + agent wake handler
+    event_bus = EventBus(redis)
+    wake_handler = AgentWakeHandler(
+        tool_registry=tool_registry,
+        process_repo=process_repo,
+        message_repo=message_repo,
+        event_bus=event_bus,
+        context_builder=context_builder,
+        guardrail_engine=guardrail_engine,
+        permission_manager=perm_mgr,
+        audit_logger=audit_logger,
+    )
+    event_bus.on_event(wake_handler.handle)
+    listen_task = asyncio.create_task(event_bus.listen())
+    app.state.event_bus = event_bus
 
     # Redis fallback wrapper
     app.state.redis_fallback = RedisFallback(redis)
@@ -192,11 +271,18 @@ async def lifespan(app: FastAPI):
     app.state.redis = redis
 
     plugin_names = [p.name for p in loaded_plugins]
-    print(f"Agent Core v1.0 started | Tools: {tool_registry.tool_names} | Skills: {skill_registry.skill_names} | Plugins: {plugin_names}")
+    logging.getLogger(__name__).info(
+        f"Agent Core v1.0 started | Tools: {tool_registry.tool_names} | Skills: {skill_registry.skill_names} | Plugins: {plugin_names}"
+    )
 
     yield
 
     # -- Shutdown --
+    listen_task.cancel()
+    try:
+        await listen_task
+    except asyncio.CancelledError:
+        pass
     shutdown_langfuse()
     await close_redis()
     await close_pool()

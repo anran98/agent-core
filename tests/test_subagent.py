@@ -123,8 +123,9 @@ class TestSubAgentSpawner:
         config = SubAgentConfig(role="agent", task="do stuff")
 
         ctx = spawner.build_context(config, process_id="proc-1")
-        # Empty model string means AgentContext.__post_init__ will use default
-        assert ctx.model == ""
+        # Empty model string in config -> __post_init__ sets default_model
+        from agent_core.config import settings
+        assert ctx.model == settings.default_model
 
     @pytest.mark.asyncio
     async def test_spawn_runs_agent_loop(self):

@@ -22,6 +22,7 @@ class AgentContext:
     tools: list[dict[str, Any]]
     model: str = ""
     trace_id: str | None = None
+    user_role: str = ""
 
     def __post_init__(self):
         if not self.model:
@@ -46,11 +47,18 @@ class AgentLoop:
     Until Claude returns end_turn (no more tool calls).
     """
 
-    def __init__(self, tool_registry: ToolRegistry):
-        self.client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    def __init__(self, tool_registry: ToolRegistry, guardrail_engine=None, permission_manager=None, audit_logger=None):
+        self.client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
         self.tool_registry = tool_registry
+        self._guardrail_engine = guardrail_engine
         self._langfuse = get_langfuse()
-        self.executor = ToolExecutor(tool_registry, langfuse=self._langfuse)
+        self.executor = ToolExecutor(
+            tool_registry,
+            langfuse=self._langfuse,
+            guardrail_engine=guardrail_engine,
+            permission_manager=permission_manager,
+            audit_logger=audit_logger,
+        )
 
     async def run(self, context: AgentContext) -> AgentResult:
         """Execute the agent loop to completion."""
@@ -61,6 +69,10 @@ class AgentLoop:
             metadata={"model": context.model, "tools": [t["name"] for t in context.tools]},
         )
         context.trace_id = trace.id
+
+        # Reset stateful guardrails for this run
+        if self._guardrail_engine and hasattr(self._guardrail_engine, "reset"):
+            self._guardrail_engine.reset()
 
         result = AgentResult()
         messages = list(context.messages)
@@ -78,7 +90,7 @@ class AgentLoop:
                 input={"messages": messages, "system": context.system_prompt[:200] + "..."},
             )
 
-            response = self.client.messages.create(
+            response = await self.client.messages.create(
                 model=context.model,
                 max_tokens=settings.max_tokens,
                 system=context.system_prompt,
@@ -130,6 +142,7 @@ class AgentLoop:
                     tool_use.name,
                     tool_use.input,
                     trace_id=trace.id,
+                    user_role=context.user_role,
                 )
                 result.tool_calls_made.append(
                     {"name": tool_use.name, "input": tool_use.input, "output": exec_result}

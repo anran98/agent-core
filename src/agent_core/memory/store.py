@@ -12,8 +12,9 @@ from agent_core.memory.models import Memory
 class MemoryStore:
     """CRUD + semantic search for memories."""
 
-    def __init__(self, embed_fn=None):
+    def __init__(self, embed_fn=None, cache=None):
         self._embed_fn = embed_fn  # async callable: str -> list[float]
+        self._cache = cache  # optional MemoryCache
 
     async def remember(self, memory: Memory) -> Memory:
         if not memory.id:
@@ -51,10 +52,83 @@ class MemoryStore:
         return memory
 
     async def recall(self, query: str, user_id: str, team_id: str | None = None, limit: int = 10) -> list[Memory]:
-        """Recall memories by keyword search (semantic search when embeddings available)."""
+        """Recall memories by semantic or keyword search."""
+        # Check cache first
+        if self._cache:
+            cache_key = self._cache.cache_key(user_id, query)
+            cached = await self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        if self._embed_fn:
+            results = await self._recall_vector(query, user_id, team_id, limit)
+        else:
+            results = await self._recall_keyword(query, user_id, team_id, limit)
+
+        # Populate cache
+        if self._cache and results:
+            cache_key = self._cache.cache_key(user_id, query)
+            await self._cache.set(cache_key, results)
+
+        return results
+
+    async def _recall_vector(self, query: str, user_id: str, team_id: str | None, limit: int) -> list[Memory]:
+        """Semantic search using embeddings and cosine similarity."""
+        query_embedding = await self._embed_fn(query)
+        embedding_json = json.dumps(query_embedding)
+
         async with get_conn() as conn:
-            # Fallback to ILIKE keyword search when no embedding
-            params = [f"%{query}%", user_id, limit]
+            scope_parts = ["(scope = 'user' AND owner_id = $1)", "(scope = 'global')"]
+            params: list[Any] = [user_id]
+            if team_id:
+                params.append(team_id)
+                scope_parts.append(f"(scope = 'team' AND owner_id = ${len(params)})")
+
+            scope_filter = " OR ".join(scope_parts)
+
+            # Compute cosine similarity from JSON-stored embeddings
+            # Since embedding is stored as TEXT (JSON array), we parse and compute in Python
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM memories
+                WHERE active = true AND embedding IS NOT NULL
+                AND ({scope_filter})
+                ORDER BY created_at DESC
+                LIMIT 100
+                """,
+                *params,
+            )
+
+            # Compute similarity in Python (no pgvector extension required)
+            scored = []
+            for row in rows:
+                stored_emb = json.loads(row["embedding"])
+                sim = self._cosine_similarity(query_embedding, stored_emb)
+                scored.append((sim, row))
+
+            scored.sort(key=lambda x: x[0], reverse=True)
+            top = scored[:limit]
+
+            if top:
+                ids = [r["id"] for _, r in top]
+                await conn.execute(
+                    "UPDATE memories SET access_count = access_count + 1, last_accessed = $1 WHERE id = ANY($2)",
+                    datetime.now(timezone.utc),
+                    ids,
+                )
+
+            results = []
+            for sim, row in top:
+                mem = self._row_to_memory(row)
+                mem.similarity = sim
+                results.append(mem)
+
+            return results
+
+    async def _recall_keyword(self, query: str, user_id: str, team_id: str | None, limit: int) -> list[Memory]:
+        """Fallback ILIKE keyword search."""
+        async with get_conn() as conn:
+            params: list[Any] = [f"%{query}%", user_id, limit]
             scope_filter = "(scope = 'user' AND owner_id = $2) OR (scope = 'global')"
             if team_id:
                 scope_filter += f" OR (scope = 'team' AND owner_id = ${len(params) + 1})"
@@ -71,7 +145,6 @@ class MemoryStore:
                 *params,
             )
 
-            # Update access counts
             if rows:
                 ids = [r["id"] for r in rows]
                 await conn.execute(
@@ -81,6 +154,15 @@ class MemoryStore:
                 )
 
             return [self._row_to_memory(r) for r in rows]
+
+    @staticmethod
+    def _cosine_similarity(a: list[float], b: list[float]) -> float:
+        dot = sum(x * y for x, y in zip(a, b))
+        norm_a = sum(x * x for x in a) ** 0.5
+        norm_b = sum(x * x for x in b) ** 0.5
+        if norm_a == 0 or norm_b == 0:
+            return 0.0
+        return dot / (norm_a * norm_b)
 
     async def forget(self, memory_id: str) -> bool:
         async with get_conn() as conn:
