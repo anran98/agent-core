@@ -1,0 +1,27 @@
+# Role definitions - loaded by PermissionManager
+# v0.5: will be used for tool access control
+
+roles:
+  admin:
+    description: "Full access to all tools"
+    allow: ["*"]
+    deny: []
+    confirm: []
+
+  buyer:
+    description: "Procurement operations"
+    allow: ["query_*", "create_pr", "search_vendor", "create_task", "update_task", "list_tasks", "remember", "recall", "forget"]
+    deny: ["approve_*", "payment_*", "delete_*"]
+    confirm: ["create_po"]
+
+  manager:
+    description: "Approval and management operations"
+    allow: ["query_*", "approve_pr", "approve_po", "create_task", "update_task", "list_tasks", "remember", "recall", "forget"]
+    deny: ["payment_*", "delete_*"]
+    confirm: ["approve_po_above_50k"]
+
+  finance:
+    description: "Financial operations"
+    allow: ["query_*", "payment_*", "invoice_*", "create_task", "update_task", "list_tasks", "remember", "recall", "forget"]
+    deny: ["approve_po", "delete_*"]
+    confirm: ["payment_above_100k"]
